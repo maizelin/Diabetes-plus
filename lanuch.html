@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Diabetes CDS Launch</title>
+  <script src="https://cdn.jsdelivr.net/npm/fhirclient/build/fhir-client.js"></script>
+</head>
+<body>
+  <script>
+    FHIR.oauth2.authorize({
+      clientId: "diabetes-cdss-app",
+      // 優化點：擴充 scope 確保能讀取完整臨床決策所需的資料
+      scope: "launch patient.read openid fhirUser observation.read condition.read medicationrequest.read",
+      redirectUri: "app.html",
+      completeInTarget: true
+    });
+  </script>
+  <p>正在連線至醫院 FHIR 伺服器並驗證權限...</p>
+</body>
+</html>

@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Diabetes CDS Pro</title>
+  <script src="https://cdn.jsdelivr.net/npm/fhirclient/build/fhir-client.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    :root {
+      --primary: #1a365d;
+      --accent: #3182ce;
+      --danger: #e53e3e;
+      --warning: #dd6b20;
+      --success: #38a169;
+      --gray-bg: #f7fafc;
+    }
+    
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: var(--gray-bg); margin: 0; padding: 20px; color: #2d3748; }
+    .container { max-width: 1200px; margin: auto; }
+    
+    /* 架構優化：清楚的視圖切換 */
+    .view { display: none; }
+    .view.active { display: block; }
+
+    /* UX：卡片化設計與陰影 */
+    .card { background: white; border-radius: 12px; padding: 24px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); border: 1px solid #e2e8f0; margin-bottom: 24px; }
+    
+    .dashboard-grid { display: grid; grid-template-columns: 1fr 350px; gap: 24px; }
+    @media (max-width: 1024px) { .dashboard-grid { grid-template-columns: 1fr; } }
+
+    /* 指標樣式 */
+    .metrics-container { display: flex; gap: 16px; margin: 20px 0; }
+    .metric-box { flex: 1; padding: 16px; border-radius: 8px; background: #edf2f7; text-align: center; border-bottom: 4px solid #cbd5e0; }
+    .metric-box.critical { border-bottom-color: var(--danger); }
+    .metric-box.normal { border-bottom-color: var(--success); }
+    .metric-val { font-size: 2rem; font-weight: bold; display: block; }
+    .metric-label { font-size: 0.875rem; color: #718096; text-transform: uppercase; }
+
+    /* KDIGO 矩陣視覺化 (UX 優化) */
+    .kdigo-mini { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 10px; width: 100px; }
+    .kdigo-cell { height: 15px; border-radius: 2px; background: #eee; }
+    .k-green { background: var(--success); }
+    .k-yellow { background: #ecc94b; }
+    .k-orange { background: var(--warning); }
+    .k-red { background: var(--danger); }
+
+    /* 建議列表項目 */
+    .rec-card { padding: 16px; border-radius: 8px; margin-bottom: 12px; border-left: 5px solid #cbd5e0; background: #fff; transition: 0.2s; }
+    .rec-card:hover { transform: scale(1.02); }
+    .rec-high { border-left-color: var(--danger); background: #fff5f5; }
+    .rec-med { border-left-color: var(--warning); background: #fffaf0; }
+    .rec-low { border-left-color: var(--success); background: #f0fff4; }
+
+    /* 按鈕樣式 */
+    .btn { padding: 10px 20px; border-radius: 6px; border: none; font-weight: 600; cursor: pointer; transition: 0.2s; }
+    .btn-primary { background: var(--accent); color: white; }
+    .btn-outline { background: transparent; border: 1px solid #cbd5e0; }
+    
+    .loading-overlay { text-align: center; padding: 50px; }
+    .tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 0.75rem; background: #e2e8f0; margin-right: 4px; }
+  </style>
+</head>
+<body>
+
+<div class="container">
+  <div id="loader" class="loading-overlay">
+    <h2>正在讀取病患資料...</h2>
+    <p>正在透過 SMART on FHIR 協定進行安全驗證</p>
+  </div>
+
+  <div id="selectorView" class="view">
+    <h1>請選擇病患 (Demo 模式)</h1>
+    <div id="patientGrid" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap:20px;"></div>
+  </div>
+
+  <div id="dashboardView" class="view">
+    <button class="btn btn-outline" onclick="location.reload()" style="margin-bottom:20px;">← 返回列表</button>
+    
+    <div class="dashboard-grid">
+      <div class="main-content">
+        <div class="card">
+          <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+            <div>
+              <h1 id="ptName" style="margin:0; text-align:left;">---</h1>
+              <p id="ptInfo" style="color:#718096;"></p>
+            </div>
+            <div style="text-align:right;">
+              <label style="font-size:0.875rem; color:#718096;">個人化 HbA1c 目標</label><br>
+              <input type="number" id="targetInput" value="7.0" step="0.1" 
+                     style="font-size:1.5rem; width:80px; text-align:center; font-weight:bold; border:2px solid #e2e8f0; border-radius:8px;">
+              <span style="font-size:1.2rem; font-weight:bold;"> %</span>
+            </div>
+          </div>
+
+          <div class="metrics-container" id="metricsRow"></div>
+          
+          <div style="margin-top:20px;">
+            <h3 style="font-size:1rem; margin-bottom:10px; color:#4a5568;">目前診斷與共病 (Conditions)</h3>
+            <div id="conditionTags"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>糖化血色素趨勢圖 (HbA1c Trends)</h3>
+          <canvas id="hba1cChart" height="100"></canvas>
+        </div>
+      </div>
+
+      <div class="sidebar">
+        <div class="card" style="position:sticky; top:20px;">
+          <h3 style="margin-top:0;">🤖 臨床決策建議 (CDS)</h3>
+          <p style="font-size:0.75rem; color:#718096;">基於 ADA 2025 與 KDIGO 2024 指引</p>
+          <div id="recommendationsList"></div>
+          <hr>
+          <button class="btn btn-primary" style="width:100%;" onclick="alert('報告已產出並記錄至電子病歷')">產出衛教計畫</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // --- 4. 技術架構：模組化資料模型 ---
+  let ptContext = {
+    data: null,
+    chart: null,
+    target: 7.0
+  };
+
+  // 模擬病患資料 (包含 Condition 與用藥狀態)
+  const demoPatients = [
+    { id: "p1", name: "張阿嬤", age: 72, gender: "女", hba1c: 8.2, egfr: 45, bmi: 26.5, history: [9.1, 8.8, 8.5, 8.2], conds: ["T2DM", "Hypertension", "CKD Stage 3"] },
+    { id: "p2", name: "李先生", age: 52, gender: "男", hba1c: 6.8, egfr: 88, bmi: 31.2, history: [7.5, 7.2, 7.0, 6.8], conds: ["T2DM", "Obesity"] },
+    { id: "p3", name: "王小姐", age: 65, gender: "女", hba1c: 7.5, egfr: 28, bmi: 22.0, history: [7.8, 7.6, 7.5, 7.5], conds: ["T2DM", "CKD Stage 4", "Heart Failure"] }
+  ];
+
+  window.onload = async () => {
+    try {
+      const client = await FHIR.oauth2.ready();
+      // 真實 FHIR 環境
+      loadPatientData(client);
+    } catch (e) {
+      // Demo 環境
+      showView('selectorView');
+      renderSelector();
+    }
+  };
+
+  function renderSelector() {
+    const grid = document.getElementById('patientGrid');
+    grid.innerHTML = demoPatients.map(p => `
+      <div class="card" style="cursor:pointer" onclick="initDashboard('${p.id}')">
+        <h2>${p.name} (${p.age}歲)</h2>
+        <p>HbA1c: ${p.hba1c}% | eGFR: ${p.egfr}</p>
+        <div>${p.conds.map(c => `<span class="tag">${c}</span>`).join('')}</div>
+      </div>
+    `).join('');
+    document.getElementById('loader').style.display = 'none';
+  }
+
+  function initDashboard(id) {
+    const p = demoPatients.find(x => x.id === id);
+    ptContext.data = p;
+    showView('dashboardView');
+    renderDashboard();
+    
+    // UX 優化：即時監聽目標變化
+    document.getElementById('targetInput').oninput = (e) => {
+      ptContext.target = parseFloat(e.target.value) || 7.0;
+      renderDashboard(); // 即時重新計算
+    };
+  }
+
+  function renderDashboard() {
+    const p = ptContext.data;
+    document.getElementById('ptName').innerText = p.name;
+    document.getElementById('ptInfo').innerText = `${p.gender}性 | ${p.age}歲 | 病歷號: ${p.id}`;
+    
+    // 渲染指標 (UX: 顏色與狀態即時回饋)
+    const hba1cStatus = p.hba1c > ptContext.target ? 'critical' : 'normal';
+    const egfrStatus = p.egfr < 60 ? 'critical' : 'normal';
+    
+    document.getElementById('metricsRow').innerHTML = `
+      <div class="metric-box ${hba1cStatus}">
+        <span class="metric-label">HbA1c</span>
+        <span class="metric-val">${p.hba1c}%</span>
+      </div>
+      <div class="metric-box ${egfrStatus}">
+        <span class="metric-label">eGFR</span>
+        <span class="metric-val">${p.egfr}</span>
+        ${renderKdigo(p.egfr)}
+      </div>
+      <div class="metric-box">
+        <span class="metric-label">BMI</span>
+        <span class="metric-val">${p.bmi}</span>
+      </div>
+    `;
+
+    document.getElementById('conditionTags').innerHTML = p.conds.map(c => `<span class="tag" style="padding:5px 10px; font-size:0.9rem">${c}</span>`).join('');
+
+    renderChart(p.history);
+    renderCDS(p);
+  }
+
+  // --- UX 優化：KDIGO 視覺化組件 ---
+  function renderKdigo(egfr) {
+    let color = 'k-green';
+    if (egfr < 30) color = 'k-red';
+    else if (egfr < 45) color = 'k-orange';
+    else if (egfr < 60) color = 'k-yellow';
+    
+    return `
+      <div style="display:flex; justify-content:center; margin-top:5px;">
+        <div class="kdigo-mini">
+          <div class="kdigo-cell ${egfr >= 90 ? color : ''}"></div>
+          <div class="kdigo-cell ${egfr >= 60 && egfr < 90 ? color : ''}"></div>
+          <div class="kdigo-cell ${egfr >= 45 && egfr < 60 ? color : ''}"></div>
+          <div class="kdigo-cell ${egfr >= 30 && egfr < 45 ? color : ''}"></div>
+          <div class="kdigo-cell ${egfr < 30 ? color : ''}"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  // --- 4. 技術架構：模組化 CDS 引擎 ---
+  function renderCDS(p) {
+    const list = document.getElementById('recommendationsList');
+    let html = "";
+
+    // 邏輯 1: 血糖
+    if (p.hba1c > ptContext.target) {
+      html += `
+        <div class="rec-card rec-high">
+          <strong>血糖未達標 (Target: ${ptContext.target}%)</strong><br>
+          <small>目前差值: +${(p.hba1c - ptContext.target).toFixed(1)}%。建議考慮調整基礎胰島素或 GLP-1 RA。</small>
+        </div>`;
+    }
+
+    // 邏輯 2: SGLT2i 腎臟保護
+    const hasCKD = p.conds.some(c => c.includes('CKD'));
+    if (hasCKD && p.egfr >= 20) {
+      html += `
+        <div class="rec-card rec-med">
+          <strong>腎臟保護建議 (ADA/KDIGO)</strong><br>
+          <small>偵測到 CKD 診斷，若無禁忌症應優先考慮 SGLT2i 以延緩腎功能惡化。</small>
+        </div>`;
+    }
+
+    // 邏輯 3: 用藥禁忌 (eGFR < 30)
+    if (p.egfr < 30) {
+      html += `
+        <div class="rec-card rec-high">
+          <strong>🚨 嚴重用藥警告</strong><br>
+          <small>eGFR (${p.egfr}) 低於 30。應停用 Metformin 並避免開立大部分 SGLT2i。</small>
+        </div>`;
+    }
+
+    list.innerHTML = html || '<p>目前控制良好，請維持年度檢查。</p>';
+  }
+
+  function renderChart(history) {
+    const ctx = document.getElementById('hba1cChart').getContext('2d');
+    if (ptContext.chart) ptContext.chart.destroy();
+    
+    ptContext.chart = new Chart(ctx, {
+      type: 'line',
+      data: {
+        labels: history.map((_, i) => `前 ${history.length - i} 次`),
+        datasets: [{
+          label: 'HbA1c %',
+          data: history,
+          borderColor: '#3182ce',
+          tension: 0.3,
+          fill: true,
+          backgroundColor: 'rgba(49, 130, 206, 0.1)'
+        }, {
+          label: '臨床目標',
+          data: Array(history.length).fill(ptContext.target),
+          borderColor: '#e53e3e',
+          borderDash: [5, 5],
+          pointRadius: 0
+        }]
+      },
+      options: { responsive: true, plugins: { legend: { display: false } } }
+    });
+  }
+
+  function showView(viewId) {
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    document.getElementById(viewId).classList.add('active');
+  }
+</script>
+</body>
+</html>
